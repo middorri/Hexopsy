@@ -1,303 +1,281 @@
-# protocol_assistant
+# Hexopsy
 
-Infer the internal structure of binary protocol messages from a handful of
-captured payloads. Point it at 3+ samples and it will tell you:
+Infer the structure of binary protocol messages from a handful of captured
+payloads. Hexopsy classifies samples into known protocols (DNS, HTTP, TLS,
+SSH, ICMP Echo, and anything you add), then reports the structural layout of
+each group — prefix, variable regions, candidate length fields, per-offset
+entropy, and a JSON schema for one-protocol input.
 
-- which protocols the samples look like (HTTP, TLS, SSH, DNS, ICMP, …)
-- where the common prefix ends and the variable region begins
-- candidate length fields (offset, width, endianness, mode)
-- how much entropy each byte position carries
-- an inferred JSON schema for the message layout
+Point it at a mixed pcap extraction and it will sort samples by protocol for
+you. Point it at a homogeneous set and it will tell you what the message
+layout looks like.
 
-Works on payloads in hex form or binary, and on single-protocol or mixed
-captures — mixed input is grouped automatically.
+---
+
+## Requirements
+
+- Python 3.10 or newer (uses `X | None` type hints).
+- No third-party dependencies. `readline` is used if present (POSIX only) for
+  line editing in the panel; Windows users get a plain `input()`.
+- `tshark` and/or `scapy` only if you need to extract payloads from a pcap.
 
 ---
 
 ## Install
 
+From the project root:
+
 ```sh
 pip install -e .
 ```
 
-No runtime dependencies beyond the standard library. If you don't want to
-install, run it directly:
+Or just run the script — `main.py` bootstraps `sys.path` so it works from
+anywhere:
 
 ```sh
 python3 protocol_assistant/main.py
 ```
-
-(Do **not** run with `sudo`. If you hit a permissions error reading a
-capture or sample file, `chmod 644` the file instead.)
 
 ---
 
 ## Quick start
 
-Running with no arguments opens the **interactive command panel**:
+Running with no arguments opens an interactive command panel:
 
 ```sh
 python3 protocol_assistant/main.py
 ```
 
-Preload samples with `--samples` (a file, a directory, or a shell glob;
-repeatable):
-
-```sh
-python3 protocol_assistant/main.py --samples dns_samples/
-python3 protocol_assistant/main.py --samples "captures/*.bin"
-```
-
-Inside the panel:
+You'll see:
 
 ```
-dns> help
-commands:
-  load <path-or-glob>      load sample files (dirs and shell globs work)
-  load --hex <hex> ...     load raw hex strings
-  load --hexfile <path>    load a text file with one hex string per line
-  list                     show loaded samples (with protocol per row)
-  group                    summarize samples per detected protocol
-  sort                     reorder loaded samples by (protocol, length)
-  clear                    drop all loaded samples
-  analyze                  structural report, grouped by protocol
-  schema [<protocol>]      JSON schema (needs 3+ samples of ONE protocol)
-  help                     show this message
-  exit, quit, q            leave the panel
+protocol_assistant 0.1.0 — DNS structural analyzer
+Loaded 0 samples. Type `help` for commands, `exit` to quit.
 
-dns> load --hexfile dns_payloads.txt
-  loaded 27 hex sample(s) from dns_payloads.txt.
+dns>
+```
+
+Load samples inside the panel, then analyze:
+
+```
+dns> load --hexfile dns_queries.txt
+  loaded 12 hex sample(s) from dns_queries.txt.
 dns> group
   Protocol            Samples  Sizes
   ----------------    -------  -----
-  DNS                      27  23, 29, 45, 52, 74, 96
-
+  DNS                      12  23, 29, 33, 46, 52, 74
 dns> analyze
-[+] Protocol: DNS
-[+] Samples loaded: 27
-...
-dns> exit
+```
+
+Pre-load samples with `--samples` (file, directory, or shell glob; repeatable):
+
+```sh
+python3 protocol_assistant/main.py --samples dns_samples/
+python3 protocol_assistant/main.py --samples "captures/*.bin" --samples extra.bin
+```
+
+One-shot subcommands are also available for scripting:
+
+```sh
+python3 protocol_assistant/main.py analyze dns_samples/*.bin
+python3 protocol_assistant/main.py schema dns_samples/*.bin --name DNS
 ```
 
 ---
 
-## Where do samples come from?
+## Sample format
 
-The tool expects **bare protocol payloads**, one message per sample. It does
-**not** parse pcap/pcapng directly — extract payloads first. `tshark` does
-this transparently for both formats.
+Hexopsy expects **the bare protocol payload**, one message per file or per
+hex line. Not a pcap file, not a full Ethernet frame, not a UDP datagram
+with its header still attached.
 
-### DNS (UDP)
+| Source                       | Method                                    |
+|------------------------------|-------------------------------------------|
+| Binary files                 | `--samples path/to/dir/` or `load <dir>`  |
+| Hex strings                  | `--hex "AB CD ..."` or `load --hex ...`   |
+| Hex text file (one per line) | `load --hexfile path.txt`                 |
+| Mixed                        | Any combination of the above              |
+
+Hex accepts spaces, colons, tabs, newlines, and `0x` prefixes — all stripped
+before parsing. Blank lines in `--hexfile` are ignored.
+
+A file that *looks* like ASCII hex text (`5a`, `ab`, `cd`, ...) is detected
+and refused with a hint, so a mislabelled `.txt` doesn't silently produce
+garbage results.
+
+---
+
+## Extracting payloads from a pcap
+
+The tool never parses pcap directly. Use `tshark` (or `scapy`) to pull
+payloads first — one hex string per line:
 
 ```sh
+# DNS over UDP
 tshark -r capture.pcap -Y "dns && udp" -T fields -e udp.payload > dns.txt
-```
 
-### HTTP requests (plaintext only, not HTTPS)
-
-```sh
+# HTTP requests (plaintext, usually port 80)
 tshark -r capture.pcap -Y "http.request" -T fields -e tcp.payload > http.txt
+
+# TLS ClientHello
+tshark -r capture.pcap -Y "tls.handshake.type == 1" -T fields -e tcp.payload > tls.txt
+
+# SSH banner (first server data segment of a session)
+tshark -r capture.pcap -Y "tcp.port == 22 && tcp.len > 0" -T fields -e tcp.payload > ssh.txt
 ```
 
-### TLS handshakes
+Then load all of them at once, or a combined file:
 
 ```sh
-tshark -r capture.pcap -Y "tls.handshake.type == 1" \
-       -T fields -e tcp.payload > tls_clienthello.txt
+cat dns.txt http.txt tls.txt > mixed.txt
 ```
 
-### SSH banners
+```
+dns> load --hexfile mixed.txt
+dns> group
+dns> sort
+dns> analyze
+```
+
+Or in one shot (only works cleanly when the file is homogeneous):
 
 ```sh
-tshark -r capture.pcap -Y "tcp.port == 22 && tcp.len > 0" \
-       -T fields -e tcp.payload > ssh.txt
+python3 protocol_assistant/main.py analyze --hex $(awk 'NF' dns.txt)
 ```
 
-### Mixed capture — one file with every protocol
-
-```sh
-tshark -r capture.pcap -Y "tcp.len > 0 || udp.len > 0" \
-       -T fields -e tcp.payload -e udp.payload > mixed.txt
-```
-
-Blank lines are ignored by `load --hexfile`, so the mixed output works
-directly. `group` will then tell you what's inside.
-
-### Binary files
-
-If you already have one payload per file (e.g. converted from hex):
-
-```sh
-mkdir -p dns_bin
-i=0
-while read -r h; do
-    [ -z "$h" ] && continue
-    printf '%s' "$h" | xxd -r -p > "dns_bin/pkt_$(printf '%03d' $i).bin"
-    i=$((i+1))
-done < dns.txt
-
-python3 protocol_assistant/main.py --samples dns_bin/
-```
-
-### Inline hex
-
-For one or two samples, type them directly:
-
-```
-dns> load --hex abcd01000001000000000000016103636f6d0000010001 \
-           abcd01000001000000000000076578616d706c6503636f6d0000010001
-```
+> **HTTPS is opaque.** Encrypted traffic shows up as `TLS`, not `HTTP` —
+> the HTTP request line is inside the encrypted record. Only plaintext HTTP
+> is classified as `HTTP`.
 
 ---
 
-## One-shot commands
+## Commands
 
-If you just want a single command and exit:
+### Panel commands
 
-```sh
-protocol_assistant analyze samples/*.bin       # grouped structural report
-protocol_assistant schema  samples/*.bin       # JSON schema (one protocol only)
-```
+| Command                | What it does                                            |
+|------------------------|---------------------------------------------------------|
+| `load <path-or-glob>`  | Load binary sample files (directories and globs work)   |
+| `load --hex <h> ...`   | Load one or more raw hex strings                        |
+| `load --hexfile <p>`   | Load a text file with one hex string per line           |
+| `list`                 | Show loaded samples with their detected protocol        |
+| `group`                | Summary table: protocol, sample count, sizes            |
+| `sort`                 | Reorder loaded samples by (protocol, length)            |
+| `clear`                | Drop all loaded samples                                 |
+| `analyze`              | Structural report, grouped by protocol                  |
+| `schema [<protocol>]`  | JSON schema for one protocol (needs 3+ samples)         |
+| `help`                 | Show the command list                                   |
+| `exit`, `quit`, `q`    | Leave the panel                                         |
 
-Both accept `--hex` for inline samples and `--samples` for the panel:
+### One-shot subcommands
 
-```sh
-protocol_assistant analyze --hex "abcd0100..." --hex "abcd0100..."
-protocol_assistant --samples "captures/*.bin"  # drops into panel preloaded
-```
+| Command   | Needs                     | What it prints                                 |
+|-----------|---------------------------|------------------------------------------------|
+| `analyze` | ≥ 2 samples               | Group summary + per-protocol structural report |
+| `schema`  | ≥ 3 samples, one protocol | JSON schema for the message layout             |
 
-**Sample requirements:**
-
-| Command    | Needs       | Notes                                            |
-|------------|-------------|--------------------------------------------------|
-| `analyze`  | ≥ 2 samples | Grouped automatically when protocols mix         |
-| `schema`   | ≥ 3 samples | Must all be **one** protocol — mixed input exits |
-
----
-
-## Supported protocols
-
-The matcher registry is in `analysis/identify.py`. Each protocol has a
-structural matcher (byte-layout validation), not a simple magic-byte check.
-
-| Name              | What it matches                                        |
-|-------------------|--------------------------------------------------------|
-| `HTTP`            | Requests (`GET `, `POST `, …) and responses (`HTTP/`)  |
-| `TLS ClientHello` | TLS record, handshake type 0x01                        |
-| `TLS ServerHello` | TLS record, handshake type 0x02                        |
-| `TLS`             | Any TLS record (content type 0x14–0x17, major 0x03)    |
-| `SSH`             | Version banner starting `SSH-`                         |
-| `DNS`             | 12-byte header + one parsable question section         |
-| `ICMP Echo`       | Echo request (type 8) / reply (type 0), checksum valid |
-| `Unknown`         | Everything else                                        |
-
-**Registry order is priority.** Specific matchers (`TLS ClientHello`) must
-come before generic ones (`TLS`); the first match wins.
-
-### Adding a matcher
-
-Two lines in `analysis/identify.py`:
-
-```python
-def _is_mytlv(sample: bytes) -> bool:
-    return sample.startswith(b"\xCA\xFE") and len(sample) >= 4
-
-KNOWN_PROTOCOLS.append(("MyTLV", _is_mytlv))
-```
-
-Keep matchers cheap. Prefer structural checks (parse a header, validate a
-checksum, confirm a length field) over raw prefix matching — otherwise
-random binary that starts with the same bytes gets mislabeled.
+`schema` refuses mixed-protocol input — use `group` inside the panel first
+to pick one, then pass `--name <proto>` if you're running it one-shot.
 
 ---
 
 ## Reading the report
 
-### Header
-
 ```
+=== DNS (12 sample(s)) ===
 [+] Protocol: DNS
-[+] Samples loaded: 27
-[+] Sizes: [23, 29, 45, 52, 74, 96]
-[+] Detected protocol: DNS (27/27 samples matched)
+[+] Samples loaded: 12
+[+] Sizes: [23, 29, 33, 46, 52, 74]
+[+] Detected protocol: DNS (12/12 samples matched)
+[+] Variable regions: ['0-1', '12-...']
+[+] No length field candidates
+[+] Entropy (avg/message): 2.61 bits/byte
+[+] Per-offset entropy:
+    offset  0: 3.58  ###########################
+    offset  1: 3.58  ###########################
+    offset  2: 0.00
+    offset  3: 0.00
+    offset  4: 0.00
+    offset  5: 0.00
+    offset  6: 0.00
+    offset 11: 0.00
+    offset 12: 1.58  ############
+    ...
 ```
 
-`hits/total` shows how many samples the matcher fired on. `< 100%` means
-your input contains outliers or a different protocol.
+### Per-offset entropy bar chart
+
+- `0.00` → constant byte (header field, magic, fixed count)
+- `~1.00` → varies a little (length bytes, single chars, small ints)
+- `~8.00` → looks random (payload, nonce, compressed data)
 
 ### Variable regions
 
-```
-[+] Variable regions: ['0-1', '4-5', '12-…']
-```
+A contiguous range of offsets where at least two samples disagree, **or**
+where some samples are shorter than others. This is where the payload
+starts, and where length-prefixed structures (like DNS QNAMEs) make the
+byte-at-a-time picture look ragged — that's a property of the format, not
+a bug in the report.
 
-Contiguous offsets where samples disagree. Constant regions are the fixed
-header; variable regions are what you need to model.
+### Length field candidates
 
-### Length fields
+Hexopsy tests every (offset, width ∈ {1,2,4}, endianness, mode) tuple
+against all samples and reports the ones that explain **every** sample.
+Common hits:
 
-```
-[+] Candidate length field: offsets 2-3
-    (big uint16, mode=total, confidence 1.00)
-```
+- `mode=total` — the field holds `len(sample)` (e.g. DNS-over-TCP prefix,
+  many proprietary TLVs)
+- `mode=remaining` — the field holds `len(sample) - offset - width`
+  (TLV lengths, ASN.1-style content lengths)
 
-Every field hypothesis that explains **all** samples. `confidence 1.00`
-means every sample's field value equals its own (target). `mode=total` →
-the field equals `len(sample)`. `mode=remaining` → the field equals
-`len(sample) - offset - width` (a length-prefix before a variable tail).
-
-### Entropy
-
-```
-[+] Per-offset entropy:
-    offset  0: 0.00
-    offset  1: 0.00
-    offset 12: 1.58
-```
-
-Per-byte-position Shannon entropy across samples. Rule of thumb:
-
-- `0.00` → constant byte (magic, header field, fixed counter)
-- `~1.00` → varies slightly (small integers, length bytes, single chars)
-- `~8.00` → looks random (payload, nonce, compressed data)
-
-### Grouped analysis
-
-When input contains multiple protocols, `analyze` prints a summary first:
-
-```
-[+] Loaded 27 samples across 3 group(s)
-  Protocol            Samples  Sizes
-  ----------------    -------  -----
-  HTTP                     12  312, 340, 372, …
-  DNS                      10  23, 29, 45, …
-  TLS ClientHello           5  517, 583, 612
-```
-
-Then a per-group report. `schema <protocol>` extracts the schema for one
-group without touching the others.
+Use `schema` on a homogeneous set to turn a candidate into a JSON schema
+field.
 
 ---
 
-## Limitations
+## Supported protocols
 
-- **No pcap parsing.** Extract payloads with `tshark` first (see above).
-  One payload per sample; UDP/IP/TCP framing must be stripped.
-- **Encrypted traffic stays opaque.** HTTPS shows up as `TLS`, not `HTTP`.
-  You need `SSLKEYLOGFILE` to see plaintext.
-- **Header-only TLS.** The matcher validates record + handshake type; the
-  contents of the ClientHello extensions are not parsed.
-- **DNS: question section only.** The header + question are validated. If
-  the answers section is compressed or truncated, that's not detected —
-  only the question has to parse.
-- **Schema inference is basic.** It emits `prefix`, `length`, and `payload`
-  fields. It does not infer typed fields (enums, nested structures, TLV
-  trees).
-- **Samples should be homogeneous.** Structural inference is meaningful
-  only when samples are "the same kind of message". Mixing queries and
-  responses, or different message types, gives a variable region that
-  covers almost everything — still useful as a starting point, but do
-  your own filtering too.
+Hexopsy ships with structural matchers for these protocols. Registry order
+in `identify.py` decides priority — the first matcher that returns True
+wins, so specific matchers sit before generic ones (e.g. `TLS ClientHello`
+before `TLS`).
+
+| Protocol           | Matcher validates                                          |
+|--------------------|------------------------------------------------------------|
+| `HTTP`             | Method + space (`GET `, `POST `, …) or `HTTP/x.y` status   |
+| `TLS ClientHello`  | Record type 0x16, version 0x03 0x0X, handshake type 0x01   |
+| `TLS ServerHello`  | Same record shape, handshake type 0x02                     |
+| `TLS`              | Content type in {20, 21, 22, 23}, major version 3          |
+| `SSH`              | Starts with `SSH-` banner                                  |
+| `DNS`              | 12-byte header, QDCOUNT=1, question section parses cleanly |
+| `ICMP Echo`        | Type 0 or 8, code 0, one's-complement checksum folds to 0xFFFF |
+
+Anything else is labeled `Unknown`. The structural analysis still runs on
+`Unknown` samples — only the name is missing.
+
+---
+
+## Adding a protocol
+
+Three lines in `protocol_assistant/analysis/identify.py`:
+
+```python
+def _is_redis(sample: bytes) -> bool:
+    return sample.startswith((b"*", b"+", b"-", b":", b"$"))
+
+KNOWN_PROTOCOLS.append(("Redis", _is_redis))
+```
+
+Place the append in the right priority position — matchers are tried in
+list order. Keep matchers cheap and structural: validate a byte layout, not
+just a magic prefix. A permissive matcher ("starts with `GET `") will
+misfire on random binary that happens to share the prefix; a structural one
+(validate the QDCOUNT, the checksum, the record length) is much harder to
+hit by accident.
+
+After adding, restart the panel — the registry is read at import time.
+No other changes are required: `classify()`, `group_by_protocol()`,
+`analyze`'s grouping, and `sort` all pick up the new matcher.
 
 ---
 
@@ -305,21 +283,42 @@ group without touching the others.
 
 ```
 protocol_assistant/
-  main.py                  CLI entry point (panel + subcommands)
-  reporting/report.py      Human-readable console output
+  main.py                  CLI + interactive panel
+  reporting/
+    report.py              Console output (grouped + single-protocol)
   analysis/
-    differential.py        Common prefix/suffix, variable regions, diffs
-    entropy.py             Shannon entropy (per-message and per-offset)
-    identify.py            Protocol registry + matchers
+    identify.py            Protocol registry, matchers, classify/group
+    differential.py        Common prefix/suffix, variable regions, pairwise diff
+    entropy.py             Shannon entropy (per-message, per-offset)
     length_detection.py    Search for length fields
     byte_frequency.py      Per-sample byte frequency stats
   inference/
     schema_builder.py      Findings → JSON schema
   core/
-    loader.py              Load samples from files or hex strings
+    loader.py              Load samples from files, hex strings, hex text files
     sample_manager.py      Group and filter samples
 ```
 
-No project ever needs more than this for exploratory protocol analysis.
-Everything else — TLV parsers, state machines, field type inference — is
-protocol-specific and belongs in its own tool.
+---
+
+## Known limitations
+
+- **Not a pcap parser.** Use `tshark` or `scapy` to extract payloads first.
+- **Single protocol per schema.** `schema` on mixed input exits with an
+  error; pick one protocol via the panel's `schema <protocol>` or by
+  filtering the input.
+- **Encrypted payloads look random.** TLS record payloads after the
+  handshake are indistinguishable from noise; you'll see entropy near 8.00
+  and no meaningful structure.
+- **Length-field search is exhaustive.** O(offsets × widths × endians ×
+  modes × samples) per run. Fast for tens of samples, slow past a few
+  hundred.
+- **Matchers are structural, not adversarial.** A byte pattern designed
+  to fool `_is_tls` will succeed. The intent is to sort captured traffic,
+  not to prove a payload is not a given protocol.
+
+---
+
+## License
+
+None specified — add one before distributing.
