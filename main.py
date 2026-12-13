@@ -266,7 +266,7 @@ def _panel_run(samples: list[bytes],
 
     while True:
         try:
-            line = input("dns> ").strip()
+            line = input("$> ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -399,11 +399,11 @@ examples:
   protocol_assistant analyze dns_samples/*.bin       # one-shot from files
 
 inside the panel:
-  dns> load capture.pcap
-  dns> group
-  dns> analyze
-  dns> schema DNS
-  dns> exit
+  $> load capture.pcap
+  $> group
+  $> analyze
+  $> schema DNS
+  $> exit
 """
 
 def _add_sample_args(sp: argparse.ArgumentParser, with_name: bool = False) -> None:

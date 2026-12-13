@@ -52,7 +52,7 @@ You'll see:
 protocol_assistant 0.1.0 — DNS structural analyzer
 Loaded 0 samples. Type `help` for commands, `exit` to quit.
 
-dns>
+$>
 ```
 
 The fastest path is to feed it a capture:
@@ -65,6 +65,7 @@ Every TCP or UDP packet in the capture becomes one sample. The panel
 immediately prints the per-protocol summary:
 
 ```
+<<<<<<< HEAD
   capture.pcap: extracted 847 payload(s) from capture
   Protocol            Samples  Sizes
   ----------------    -------  -----
@@ -88,6 +89,15 @@ The same thing works from the panel:
 dns> load capture.pcap
 dns> group
 dns> analyze
+=======
+$> load --hexfile dns_queries.txt
+  loaded 12 hex sample(s) from dns_queries.txt.
+$>roup
+  Protocol            Samples  Sizes
+  ----------------    -------  -----
+  DNS                      12  23, 29, 33, 46, 52, 74
+$>nalyze
+>>>>>>> 1d03f5c ("small change")
 ```
 
 Pre-loaded samples can come from files, directories, globs, and captures,
@@ -165,12 +175,19 @@ tshark -r capture.pcap -Y "dns && udp" -T fields -e udp.payload > dns.txt
 Then feed the file to Hexopsy:
 
 ```
+<<<<<<< HEAD
 dns> load --hexfile http.txt
 dns> load --hexfile tls.txt
 dns> load --hexfile dns.txt
 dns> group
 dns> sort
 dns> analyze
+=======
+$> load --hexfile mixed.txt
+$>roup
+$> sort
+$> analyze
+>>>>>>> 1d03f5c ("small change")
 ```
 
 Or in one shot:
