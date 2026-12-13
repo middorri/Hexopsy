@@ -2,12 +2,13 @@
 
 Infer the structure of binary protocol messages from a handful of captured
 payloads. Hexopsy classifies samples into known protocols (DNS, HTTP, TLS,
-SSH, ICMP Echo, and anything you add), then reports the structural layout of
-each group — prefix, variable regions, candidate length fields, per-offset
+SSH, and anything you add), then reports the structural layout of each
+group — prefix, variable regions, candidate length fields, per-offset
 entropy, and a JSON schema for one-protocol input.
 
-Point it at a mixed pcap extraction and it will sort samples by protocol for
-you. Point it at a homogeneous set and it will tell you what the message
+Point it at a mixed **pcap / pcapng** capture and it extracts the TCP/UDP
+payloads, sorts them by protocol, and reports on each group. Point it at a
+homogeneous set of raw payloads and it will tell you what the message
 layout looks like.
 
 ---
@@ -15,26 +16,25 @@ layout looks like.
 ## Requirements
 
 - Python 3.10 or newer (uses `X | None` type hints).
-- No third-party dependencies. `readline` is used if present (POSIX only) for
-  line editing in the panel; Windows users get a plain `input()`.
-- `tshark` and/or `scapy` only if you need to extract payloads from a pcap.
+- **No third-party dependencies.** pcap and pcapng are parsed with the
+  standard library.
+- `readline` is used if present (POSIX only) for line editing in the panel;
+  Windows users get a plain `input()`.
 
 ---
 
 ## Install
 
-From the project root:
+No installation needed — just run the script from the project root:
 
 ```sh
-pip install -e .
+cd ~/Hexopsy
+python3 main.py
 ```
 
-Or just run the script — `main.py` bootstraps `sys.path` so it works from
-anywhere:
-
-```sh
-python3 protocol_assistant/main.py
-```
+If you have `main.py` at the package root instead, `python3 protocol_assistant/main.py`
+and `python3 -m protocol_assistant.main` both work (the file bootstraps
+`sys.path` so it runs from any working directory).
 
 ---
 
@@ -43,7 +43,7 @@ python3 protocol_assistant/main.py
 Running with no arguments opens an interactive command panel:
 
 ```sh
-python3 protocol_assistant/main.py
+python3 main.py
 ```
 
 You'll see:
@@ -55,92 +55,128 @@ Loaded 0 samples. Type `help` for commands, `exit` to quit.
 dns>
 ```
 
-Load samples inside the panel, then analyze:
+The fastest path is to feed it a capture:
+
+```sh
+python3 main.py --samples capture.pcap
+```
+
+Every TCP or UDP packet in the capture becomes one sample. The panel
+immediately prints the per-protocol summary:
 
 ```
-dns> load --hexfile dns_queries.txt
-  loaded 12 hex sample(s) from dns_queries.txt.
-dns> group
+  capture.pcap: extracted 847 payload(s) from capture
   Protocol            Samples  Sizes
   ----------------    -------  -----
-  DNS                      12  23, 29, 33, 46, 52, 74
+  HTTP                    312  142, 178, 210, 244, 312, … (47 distinct)
+  DNS                     184  23, 29, 45, 52, 74, 96
+  TLS ClientHello          38  517, 583, 612, 640
+  TLS ServerHello          38  1431, 1467, 1490
+  TLS                     203  42, 88, 138, …
+  Unknown                  72  14, 18, 22, 30, 46, …
+
+Loaded 847 samples. Type `help` for commands, `exit` to quit.
+
+dns> analyze
+dns> schema DNS
+dns> exit
+```
+
+The same thing works from the panel:
+
+```
+dns> load capture.pcap
+dns> group
 dns> analyze
 ```
 
-Pre-load samples with `--samples` (file, directory, or shell glob; repeatable):
+Pre-loaded samples can come from files, directories, globs, and captures,
+and can be mixed:
 
 ```sh
-python3 protocol_assistant/main.py --samples dns_samples/
-python3 protocol_assistant/main.py --samples "captures/*.bin" --samples extra.bin
+python3 main.py --samples capture.pcap
+python3 main.py --samples "captures/*.pcap"
+python3 main.py --samples dns_samples/ --samples extra.bin
 ```
 
-One-shot subcommands are also available for scripting:
+One-shot subcommands are available for scripting:
 
 ```sh
-python3 protocol_assistant/main.py analyze dns_samples/*.bin
-python3 protocol_assistant/main.py schema dns_samples/*.bin --name DNS
+python3 main.py analyze capture.pcap
+python3 main.py schema dns_samples/*.bin --name DNS
 ```
 
 ---
 
 ## Sample format
 
-Hexopsy expects **the bare protocol payload**, one message per file or per
-hex line. Not a pcap file, not a full Ethernet frame, not a UDP datagram
-with its header still attached.
+Hexopsy accepts either a **packet capture** (pcap or pcapng) or a set of
+**bare payloads**, one per file or per hex line.
 
-| Source                       | Method                                    |
-|------------------------------|-------------------------------------------|
-| Binary files                 | `--samples path/to/dir/` or `load <dir>`  |
-| Hex strings                  | `--hex "AB CD ..."` or `load --hex ...`   |
-| Hex text file (one per line) | `load --hexfile path.txt`                 |
-| Mixed                        | Any combination of the above              |
+| Source                       | Method                                              |
+|------------------------------|-----------------------------------------------------|
+| pcap / pcapng capture        | `--samples capture.pcap` or `load capture.pcap`     |
+| Binary files                 | `--samples path/to/dir/` or `load <dir>`            |
+| Hex strings                  | `--hex "AB CD ..."` or `load --hex ...`             |
+| Hex text file (one per line) | `load --hexfile path.txt`                           |
+| Mixed                        | Any combination of the above                        |
 
-Hex accepts spaces, colons, tabs, newlines, and `0x` prefixes — all stripped
-before parsing. Blank lines in `--hexfile` are ignored.
+For a capture, one TCP or UDP payload becomes one sample. Packets without
+an application payload (pure ACKs, ARP, ICMP, ESP) are dropped.
 
-A file that *looks* like ASCII hex text (`5a`, `ab`, `cd`, ...) is detected
-and refused with a hint, so a mislabelled `.txt` doesn't silently produce
-garbage results.
+For bare-payload input, hex accepts spaces, colons, tabs, newlines, and `0x`
+prefixes — all stripped before parsing. Blank lines in `--hexfile` are
+ignored. A file that *looks* like ASCII hex text (`5a`, `ab`, `cd`, ...) is
+detected and refused with a hint, so a mislabelled `.txt` doesn't silently
+produce garbage.
 
 ---
 
-## Extracting payloads from a pcap
+## Direct capture input
 
-The tool never parses pcap directly. Use `tshark` (or `scapy`) to pull
-payloads first — one hex string per line:
+`--samples` and `load` accept `.pcap` and `.pcapng` files directly. The
+parser is pure standard library and handles:
+
+- Classic pcap, both endiannesses, microsecond and nanosecond timestamps
+- pcapng, multiple sections, multiple interfaces per section
+- Ethernet (with 802.1Q / QinQ VLAN tags), raw IP, Linux SLL / SLL2
+
+If you capture with `tcpdump -i any`, you'll get SLL2 frames — those are
+handled, no conversion needed.
+
+### When to fall back to tshark
+
+The pcap reader does **not** perform TCP reassembly. A single TCP message
+that spans multiple segments becomes multiple samples, each a fragment.
+For protocols where you want one sample per *message* rather than per
+*packet*, or you need to pre-filter before extracting, use tshark:
 
 ```sh
-# DNS over UDP
-tshark -r capture.pcap -Y "dns && udp" -T fields -e udp.payload > dns.txt
-
-# HTTP requests (plaintext, usually port 80)
+# One HTTP request per line
 tshark -r capture.pcap -Y "http.request" -T fields -e tcp.payload > http.txt
 
-# TLS ClientHello
+# TLS ClientHello records
 tshark -r capture.pcap -Y "tls.handshake.type == 1" -T fields -e tcp.payload > tls.txt
 
-# SSH banner (first server data segment of a session)
-tshark -r capture.pcap -Y "tcp.port == 22 && tcp.len > 0" -T fields -e tcp.payload > ssh.txt
+# DNS over UDP
+tshark -r capture.pcap -Y "dns && udp" -T fields -e udp.payload > dns.txt
 ```
 
-Then load all of them at once, or a combined file:
-
-```sh
-cat dns.txt http.txt tls.txt > mixed.txt
-```
+Then feed the file to Hexopsy:
 
 ```
-dns> load --hexfile mixed.txt
+dns> load --hexfile http.txt
+dns> load --hexfile tls.txt
+dns> load --hexfile dns.txt
 dns> group
 dns> sort
 dns> analyze
 ```
 
-Or in one shot (only works cleanly when the file is homogeneous):
+Or in one shot:
 
 ```sh
-python3 protocol_assistant/main.py analyze --hex $(awk 'NF' dns.txt)
+python3 main.py analyze --hex $(awk 'NF' dns.txt)
 ```
 
 > **HTTPS is opaque.** Encrypted traffic shows up as `TLS`, not `HTTP` —
@@ -155,7 +191,7 @@ python3 protocol_assistant/main.py analyze --hex $(awk 'NF' dns.txt)
 
 | Command                | What it does                                            |
 |------------------------|---------------------------------------------------------|
-| `load <path-or-glob>`  | Load binary sample files (directories and globs work)   |
+| `load <path-or-glob>`  | Load files, dirs, globs, or pcap/pcapng captures        |
 | `load --hex <h> ...`   | Load one or more raw hex strings                        |
 | `load --hexfile <p>`   | Load a text file with one hex string per line           |
 | `list`                 | Show loaded samples with their detected protocol        |
@@ -174,8 +210,9 @@ python3 protocol_assistant/main.py analyze --hex $(awk 'NF' dns.txt)
 | `analyze` | ≥ 2 samples               | Group summary + per-protocol structural report |
 | `schema`  | ≥ 3 samples, one protocol | JSON schema for the message layout             |
 
-`schema` refuses mixed-protocol input — use `group` inside the panel first
-to pick one, then pass `--name <proto>` if you're running it one-shot.
+Both accept files, captures, and `--hex` in any combination. `schema`
+refuses mixed-protocol input — use `group` inside the panel first to pick
+one, or pass `--name <proto>` after filtering the input to one protocol.
 
 ---
 
@@ -231,6 +268,34 @@ Common hits:
 Use `schema` on a homogeneous set to turn a candidate into a JSON schema
 field.
 
+### Grouped output for mixed captures
+
+When the loaded samples span more than one protocol, `analyze` prints a
+summary table first, then a per-protocol report:
+
+```
+[+] Loaded 847 samples across 6 group(s)
+  Protocol            Samples  Sizes
+  ----------------    -------  -----
+  HTTP                    312  142, 178, 210, …
+  DNS                     184  23, 29, 45, 52, 74, 96
+  ...
+
+=== HTTP (312 sample(s)) ===
+...
+
+=== DNS (184 sample(s)) ===
+...
+```
+
+`schema` requires a single protocol — pass the protocol name after `group`
+tells you what's there:
+
+```
+dns> group
+dns> schema DNS
+```
+
 ---
 
 ## Supported protocols
@@ -251,7 +316,9 @@ before `TLS`).
 | `ICMP Echo`        | Type 0 or 8, code 0, one's-complement checksum folds to 0xFFFF |
 
 Anything else is labeled `Unknown`. The structural analysis still runs on
-`Unknown` samples — only the name is missing.
+`Unknown` samples — only the name is missing. `Unknown` means "a TCP/UDP
+payload that didn't match any matcher"; packets with no application
+payload never reach the matcher.
 
 ---
 
@@ -282,28 +349,42 @@ No other changes are required: `classify()`, `group_by_protocol()`,
 ## Project layout
 
 ```
-protocol_assistant/
+~/Hexopsy/
   main.py                  CLI + interactive panel
-  reporting/
-    report.py              Console output (grouped + single-protocol)
-  analysis/
-    identify.py            Protocol registry, matchers, classify/group
-    differential.py        Common prefix/suffix, variable regions, pairwise diff
-    entropy.py             Shannon entropy (per-message, per-offset)
-    length_detection.py    Search for length fields
-    byte_frequency.py      Per-sample byte frequency stats
-  inference/
-    schema_builder.py      Findings → JSON schema
-  core/
-    loader.py              Load samples from files, hex strings, hex text files
-    sample_manager.py      Group and filter samples
+  README.md
+  protocol_assistant/
+    __init__.py
+    analysis/
+      __init__.py
+      identify.py          Protocol registry, matchers, classify/group
+      differential.py      Common prefix/suffix, variable regions, pairwise diff
+      entropy.py           Shannon entropy (per-message, per-offset)
+      length_detection.py  Search for length fields
+      byte_frequency.py    Per-sample byte frequency stats
+    core/
+      __init__.py
+      loader.py            Files, hex strings, hex text files, captures
+      pcap_reader.py       pcap / pcapng payload extraction
+      sample_manager.py    Group and filter samples
+    inference/
+      __init__.py
+      schema_builder.py    Findings → JSON schema
+    reporting/
+      __init__.py
+      report.py            Console output (grouped + single-protocol)
 ```
 
 ---
 
 ## Known limitations
 
-- **Not a pcap parser.** Use `tshark` or `scapy` to extract payloads first.
+- **No TCP reassembly.** A single TCP message that spans multiple segments
+  becomes multiple samples. For message-level samples, extract with
+  `tshark -T fields` first.
+- **Skipped at the packet layer.** Fragmented IPv4, IPv6 extension headers
+  beyond Hop-by-Hop / Routing / Fragment / Destination Options, AH, ESP,
+  and non-IP link layers (PPI, USB, 802.11) never produce a payload. Use
+  tshark to extract from those.
 - **Single protocol per schema.** `schema` on mixed input exits with an
   error; pick one protocol via the panel's `schema <protocol>` or by
   filtering the input.
