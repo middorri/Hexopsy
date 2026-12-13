@@ -42,16 +42,25 @@ def _load_hex_samples(hex_strings: list[str]) -> list[bytes]:
 
 
 def _load_file_samples(paths: list[str]) -> list[bytes]:
-    samples = []
+    samples: list[bytes] = []
     for p in paths:
         try:
-            samples.append(loader.load_from_file(p))
+            data = loader.load_from_file(p)
         except FileNotFoundError:
             sys.exit(f"error: file not found: {p}")
         except IsADirectoryError:
             sys.exit(f"error: is a directory: {p}")
         except OSError as e:
             sys.exit(f"error: cannot read {p}: {e}")
+
+        if loader.is_capture(data):
+            payloads = loader.extract_payloads(data)
+            if not payloads:
+                sys.exit(f"error: {p}: capture parsed but no TCP/UDP payloads")
+            sys.stderr.write(f"note: {p}: extracted {len(payloads)} payload(s)\n")
+            samples.extend(payloads)
+        else:
+            samples.append(data)
     return samples
 
 
@@ -85,9 +94,10 @@ def _looks_like_hex_text(data: bytes) -> bool:
     non_ws = [c for c in text if not c.isspace()]
     return bool(non_ws) and all(c in _HEX_CHARS or c == ":" for c in non_ws)
 
+
 def _panel_load_files(pattern: str) -> list[bytes]:
-    """Like _load_file_samples, but prints and continues (panel mode)."""
-    out = []
+    """Load files (expanding pcap/pcapng). Prints and continues on error."""
+    out: list[bytes] = []
     for p in _expand_paths(pattern):
         try:
             data = loader.load_from_file(p)
@@ -99,6 +109,16 @@ def _panel_load_files(pattern: str) -> list[bytes]:
             continue
         except OSError as e:
             print(f"  cannot read {p}: {e}")
+            continue
+
+        if loader.is_capture(data):
+            payloads = loader.extract_payloads(data)
+            if not payloads:
+                print(f"  {p}: capture parsed but no TCP/UDP payloads")
+                continue
+            print(f"  {p}: extracted {len(payloads)} payload(s) from capture")
+            out.extend(payloads)
+            _print_group_summary(payloads)
             continue
 
         if _looks_like_hex_text(data):
@@ -117,7 +137,7 @@ def _panel_load_files(pattern: str) -> list[bytes]:
 # ==========================================================================
 _PANEL_HELP = """\
 commands:
-  load <path-or-glob>      load sample files (dirs and shell globs work)
+  load <path-or-glob>      load files, dirs, globs, or pcap/pcapng captures
   load --hex <hex> ...     load raw hex strings
   load --hexfile <path>    load a text file with one hex string per line
   list                     show loaded samples (with protocol per row)
@@ -151,15 +171,10 @@ def _panel_list(samples: list[bytes]) -> None:
         print(f"  [{i}] {proto:<{proto_w}} {len(s):>5} B   {preview}{ellipsis}")
 
 
-def _panel_group(samples: list[bytes]) -> None:
-    if not samples:
-        print("  (no samples loaded)")
-        return
+def _print_group_summary(samples: list[bytes]) -> None:
     groups = identify.group_by_protocol(samples)
-    rows = sorted(
-        groups.items(),
-        key=lambda kv: (kv[0] == identify.UNKNOWN, -len(kv[1])),
-    )
+    rows = sorted(groups.items(),
+                  key=lambda kv: (kv[0] == identify.UNKNOWN, -len(kv[1])))
     name_w = max(len(p) for p, _ in rows) + 2
     print(f"  {'Protocol':<{name_w}}{'Samples':>8}  Sizes")
     print(f"  {'-' * name_w}{'-' * 8}  {'-' * 40}")
@@ -168,6 +183,13 @@ def _panel_group(samples: list[bytes]) -> None:
         head = ", ".join(str(n) for n in sizes[:5])
         tail = f", … ({len(sizes)} distinct)" if len(sizes) > 5 else ""
         print(f"  {proto:<{name_w}}{len(items):>8}  {head}{tail}")
+
+
+def _panel_group(samples: list[bytes]) -> None:
+    if not samples:
+        print("  (no samples loaded)")
+        return
+    _print_group_summary(samples)
 
 
 def _panel_sort(samples: list[bytes]) -> None:
@@ -319,15 +341,15 @@ def _require_samples(samples: list[bytes], minimum: int) -> None:
     if not samples:
         sys.exit(
             "error: no samples provided\n"
-            "  Files:  protocol_assistant <cmd> a.bin b.bin c.bin\n"
-            "  Hex:    protocol_assistant <cmd> --hex <hex> --hex <hex>\n"
-            "  Panel:  protocol_assistant                (interactive)\n"
-            "  Demo:   protocol_assistant demo"
+            "  Files:     protocol_assistant <cmd> a.bin b.bin c.bin\n"
+            "  Captures:  protocol_assistant <cmd> capture.pcap\n"
+            "  Hex:       protocol_assistant <cmd> --hex <hex> --hex <hex>\n"
+            "  Panel:     protocol_assistant                (interactive)"
         )
     if len(samples) < minimum:
         sys.exit(
             f"error: need at least {minimum} samples, got {len(samples)}\n"
-            "  Try:  protocol_assistant demo"
+            "  For a capture, one packet's TCP/UDP payload == one sample."
         )
 
 
@@ -367,18 +389,20 @@ _EPILOG = """\
 modes:
   (default)    opens an interactive command panel; type `help` inside
   analyze      one-shot structural report
-  schema       one-shot JSON schema (needs 3+ samples)
+  schema       one-shot JSON schema (needs 3+ samples of one protocol)
 
 examples:
   protocol_assistant                                 # open panel, empty
-  protocol_assistant --samples dns_samples/          # open panel pre-loaded
-  protocol_assistant --samples "captures/*.bin"      # globs work too
-  protocol_assistant analyze dns_samples/*.bin       # one-shot
+  protocol_assistant --samples capture.pcap          # open panel with capture
+  protocol_assistant --samples dns_samples/          # open panel with files
+  protocol_assistant analyze capture.pcap            # one-shot from capture
+  protocol_assistant analyze dns_samples/*.bin       # one-shot from files
 
 inside the panel:
-  dns> load dns_samples/
+  dns> load capture.pcap
+  dns> group
   dns> analyze
-  dns> schema
+  dns> schema DNS
   dns> exit
 """
 
