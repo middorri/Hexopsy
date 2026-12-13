@@ -78,17 +78,17 @@ immediately prints the per-protocol summary:
 
 Loaded 847 samples. Type `help` for commands, `exit` to quit.
 
-dns> analyze
-dns> schema DNS
-dns> exit
+$> analyze
+$> schema DNS
+$> exit
 ```
 
 The same thing works from the panel:
 
 ```
-dns> load capture.pcap
-dns> group
-dns> analyze
+$>oad capture.pcap
+$>
+$>
 =======
 $> load --hexfile dns_queries.txt
   loaded 12 hex sample(s) from dns_queries.txt.
@@ -176,12 +176,12 @@ Then feed the file to Hexopsy:
 
 ```
 <<<<<<< HEAD
-dns> load --hexfile http.txt
-dns> load --hexfile tls.txt
-dns> load --hexfile dns.txt
-dns> group
-dns> sort
-dns> analyze
+$>http.txt
+$>xfile tls.txt
+$> load --hexfile dns.txt
+$> group
+$> sort
+$> analyze
 =======
 $> load --hexfile mixed.txt
 $>roup
@@ -309,8 +309,8 @@ summary table first, then a per-protocol report:
 tells you what's there:
 
 ```
-dns> group
-dns> schema DNS
+$> group
+$> schema DNS
 ```
 
 ---
