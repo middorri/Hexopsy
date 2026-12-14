@@ -26,6 +26,7 @@ from protocol_assistant.inference import schema_builder
 from protocol_assistant.reporting import report
 
 VERSION = "0.1.0"
+_PREVIEW_BYTES = 16
 
 # ==========================================================================
 # Loading helpers (shared by CLI and panel)
@@ -141,6 +142,8 @@ commands:
   load --hex <hex> ...     load raw hex strings
   load --hexfile <path>    load a text file with one hex string per line
   list                     show loaded samples (with protocol per row)
+  list -f, --full          show full hex dump of each sample
+  list -p, --protocol NAME show only samples identified as NAME (DNS, TLS, …)
   group                    summarize samples per detected protocol
   sort                     reorder loaded samples by (protocol, length)
   clear                    drop all loaded samples
@@ -159,17 +162,71 @@ def _panel_banner(samples: list[bytes]) -> None:
     print()
 
 
-def _panel_list(samples: list[bytes]) -> None:
+def _panel_list(samples: list[bytes], rest: list[str]) -> None:
+    full = False
+    protocol: str | None = None
+
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg in ("--full", "-f"):
+            full = True
+            i += 1
+        elif arg in ("--protocol", "-p"):
+            if i + 1 >= len(rest):
+                print("  --protocol needs a name, e.g. `list -p DNS`")
+                return
+            protocol = rest[i + 1]
+            i += 2
+        elif arg.startswith("--protocol="):
+            protocol = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith("-p="):
+            protocol = arg.split("=", 1)[1]
+            i += 1
+        else:
+            print(f"  unknown list option: {arg!r}. Try `list`, `list -f`, or `list -p DNS`.")
+            return
+
     if not samples:
         print("  (no samples loaded)")
         return
-    labels = [identify.classify(s) for s in samples]
-    proto_w = max(8, max(len(lbl) for lbl in labels))
-    for i, (s, proto) in enumerate(zip(samples, labels)):
-        preview = s[:24].hex(" ")
-        ellipsis = " …" if len(s) > 24 else ""
-        print(f"  [{i}] {proto:<{proto_w}} {len(s):>5} B   {preview}{ellipsis}")
 
+    labels = [identify.classify(s) for s in samples]
+
+    if protocol is not None:
+        wanted = protocol.lower()
+        indices = [idx for idx, lbl in enumerate(labels) if lbl.lower() == wanted]
+        if not indices:
+            available = sorted(set(labels))
+            print(f"  no samples identified as {protocol!r}.")
+            if available:
+                print(f"  available: {', '.join(available)}")
+            return
+        print(f"  ({len(indices)} of {len(samples)} sample(s) match {protocol!r})")
+    else:
+        indices = list(range(len(samples)))
+
+    proto_w = max(8, max(len(labels[idx]) for idx in indices))
+
+    for idx in indices:
+        s = samples[idx]
+        proto = labels[idx]
+        if full:
+            _print_full_dump(idx, proto, proto_w, s)
+        else:
+            preview = s[:_PREVIEW_BYTES].hex(" ")
+            ellipsis = " …" if len(s) > _PREVIEW_BYTES else ""
+            print(f"  [{idx}] {proto:<{proto_w}} {len(s):>5} B   {preview}{ellipsis}")
+
+def _print_full_dump(index: int, proto: str, proto_w: int, data: bytes) -> None:
+    """Print one sample as a hex dump: offset, hex bytes, ASCII."""
+    print(f"  [{index}] {proto:<{proto_w}} {len(data):>5} B")
+    for off in range(0, len(data), 16):
+        chunk = data[off:off + 16]
+        hex_part = chunk.hex(" ")
+        ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        print(f"      {off:04x}: {hex_part:<47}  {ascii_part}")
 
 def _print_group_summary(samples: list[bytes]) -> None:
     groups = identify.group_by_protocol(samples)
@@ -284,7 +341,7 @@ def _panel_run(samples: list[bytes],
         if cmd in ("help", "?", "h"):
             print(_PANEL_HELP)
         elif cmd in ("list", "ls"):
-            _panel_list(samples)
+            _panel_list(samples, rest)
         elif cmd == "group":
             _panel_group(samples)
         elif cmd == "sort":
