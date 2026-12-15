@@ -108,7 +108,7 @@ python3 main.py --samples capture.pcap
 python3 main.py --samples "captures/*.pcap"
 python3 main.py --samples dns_samples/ --samples extra.bin
 ```
-![!\[forest\](images//workspaces/Hexopsy/images/Screenshot_2026-12-14_18-17-19-hidden.png)](images/Screenshot_2026-12-14_18-17-19-hidden1.png)
+![!\[forest\](images//workspaces/Hexopsy/images/Screenshot_1.png)](images/Screenshot_1.png)
 One-shot subcommands are available for scripting:
 
 ```sh
@@ -339,7 +339,7 @@ payload never reach the matcher.
 
 ---
 
-![!\[forest\](images//workspaces/Hexopsy/images/Screenshot_2026-12-14_18-17-19-hidden.png)](images/Screenshot_2026-12-14_18-19-26-hidden1.png)
+![!\[forest\](images//workspaces/Hexopsy/images/Screenshot_2.png)](images/Screenshot_2.png)
 
 ## Adding a protocol!
 
