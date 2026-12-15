@@ -141,10 +141,10 @@ def parse_tls_extensions(data: bytes) -> dict:
             if len(value) >= 3:
                 versions_len = value[0]
 
-                if versions_len + 1 <= len(value):
+                if versions_len % 2 == 0 and versions_len + 1 <= len(value):
                     versions = [
                         int.from_bytes(value[i:i + 2], "big")
-                        for i in range(1, versions_len + 1, 2)
+                        for i in range(1, 1 + versions_len, 2)
                     ]
 
                     result["supported_versions"] = [
@@ -214,7 +214,11 @@ def parse_client_hello(body: bytes) -> Optional[dict]:
     cipher_len = int.from_bytes(body[pos:pos + 2], "big")
     pos += 2
 
-    if cipher_len == 0 or cipher_len % 2 or pos + cipher_len + 1 > len(body):
+    # NOTE: cipher_len == 0 is legal (RFC 5246 §7.4.1.2 — the cipher_suites
+    # vector is length-prefixed but not required to be non-empty; TLS 1.3
+    # psk_ke / early-data-only ClientHellos can in principle omit suites).
+    # Only reject odd lengths and overflows.
+    if cipher_len % 2 or pos + cipher_len + 1 > len(body):
         return None
 
     ciphers = [
@@ -473,7 +477,7 @@ def detect_dns(data: bytes) -> Optional[Detection]:
             "type": "Response" if is_response else "Query",
             "opcode": opcode,
             "rcode": rcode,
-            "query_name": ".".join(labels),
+            "query_name": ".".join(labels) if labels else ".",
             "query_type": qtype,
             "query_class": qclass,
         }
@@ -548,22 +552,43 @@ DETECTORS = [
 
 
 def classify_detailed(data: bytes) -> dict:
-    """Return the best protocol identification result."""
+    """Return the best protocol identification result.
+
+    Every detector is run. The highest-confidence match wins; ties are
+    resolved by detector order (HTTP first, then TLS, SSH, DNS, ICMP).
+    Any additional matches are recorded in ``metadata["_alternatives"]``
+    so a caller can see what else fired and why the runner-up lost.
+    """
 
     if not isinstance(data, bytes):
         raise TypeError("Expected bytes")
 
-    for detector in DETECTORS:
-        result = detector(data)
+    detections: list[Detection] = [
+        d for d in (detector(data) for detector in DETECTORS)
+        if d is not None
+    ]
 
-        if result is not None:
-            return result.to_dict()
+    if not detections:
+        return Detection(
+            UNKNOWN,
+            0.0,
+            ["No recognized protocol signature or structure"]
+        ).to_dict()
 
-    return Detection(
-        UNKNOWN,
-        0.0,
-        ["No recognized protocol signature or structure"]
-    ).to_dict()
+    # `list.sort` is stable, so equal-confidence ties keep DETECTORS order.
+    detections.sort(key=lambda d: d.confidence, reverse=True)
+    best = detections[0]
+
+    if len(detections) > 1:
+        best.metadata["_alternatives"] = [
+            {
+                "protocol": d.protocol,
+                "confidence": round(d.confidence, 2),
+            }
+            for d in detections[1:]
+        ]
+
+    return best.to_dict()
 
 
 # --------------------------------------------------
@@ -578,33 +603,31 @@ def classify(data: bytes) -> str:
 
 def identify(samples: list[bytes]) -> list[tuple[str, int]]:
     """Count identified protocols across samples."""
-
-    counts = {}
-
+    
+    counts: dict[str, int] = {}
     for sample in samples:
         protocol = classify(sample)
-
-        if protocol != UNKNOWN:
-            counts[protocol] = counts.get(protocol, 0) + 1
-
-    return sorted(
-        counts.items(),
-        key=lambda item: item[1],
-        reverse=True
-    )
+        counts[protocol] = counts.get(protocol, 0) + 1
+    return sorted(counts.items(), key=lambda item: item[1], reverse=True)
 
 
-def group_by_protocol(samples: list[bytes]) -> dict:
-    """Group samples while preserving original indexes."""
+def group_by_protocol(samples: list[bytes]) -> dict[str, list[tuple[int, bytes]]]:
+    """Group samples while preserving original indexes.
 
-    groups = {}
+    Mirrors `identify`: samples that don't match any known protocol are
+    excluded. Therefore the total number of samples across all groups
+    is ``<= len(samples)``; the difference is the count of unknowns.
+    """
+
+    groups: dict[str, list[tuple[int, bytes]]] = {}
 
     for index, sample in enumerate(samples):
         protocol = classify(sample)
 
-        groups.setdefault(protocol, []).append(
-            (index, sample)
-        )
+        if protocol == UNKNOWN:
+            continue
+
+        groups.setdefault(protocol, []).append((index, sample))
 
     return groups
 

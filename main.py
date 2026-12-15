@@ -138,19 +138,20 @@ def _panel_load_files(pattern: str) -> list[bytes]:
 # ==========================================================================
 _PANEL_HELP = """\
 commands:
-  load <path-or-glob>      load files, dirs, globs, or pcap/pcapng captures
-  load --hex <hex> ...     load raw hex strings
-  load --hexfile <path>    load a text file with one hex string per line
-  list                     show loaded samples (with protocol per row)
-  list -f, --full          show full hex dump of each sample
-  list -p, --protocol NAME show only samples identified as NAME (DNS, TLS, …)
-  group                    summarize samples per detected protocol
-  sort                     reorder loaded samples by (protocol, length)
-  clear                    drop all loaded samples
-  analyze                  structural report, grouped by protocol
-  schema [<protocol>]      JSON schema (needs 3+ samples of ONE protocol)
-  help                     show this message
-  exit, quit, q            leave the panel
+  load <path-or-glob>          load files, dirs, globs, or pcap/pcapng captures
+  load --hex <hex> ...         load raw hex strings
+  load --hexfile <path>        load a text file with one hex string per line
+  list                         show loaded samples (with protocol per row)
+  list -f, --full              show full hex dump of each sample
+  list -p, --protocol NAME     show only samples identified as NAME (DNS, TLS, …)
+  group                        summarize samples per detected protocol
+  sort                         reorder loaded samples by (protocol, length)
+  diff <a> <b> [--context N]   byte diff two samples by index
+  clear                        drop all loaded samples
+  analyze                      structural report, grouped by protocol
+  schema [<protocol>]          JSON schema (needs 3+ samples of ONE protocol)
+  help                         show this message
+  exit, quit, q                leave the panel
 """
 
 
@@ -307,6 +308,41 @@ def _panel_handle_load(rest: list[str]) -> list[bytes]:
     print(f"  loaded {len(out)} binary file(s).")
     return out
 
+def _panel_diff(samples: list[bytes], rest: list[str]) -> None:
+    if len(samples) < 2:
+        print("  need at least 2 samples. Try `load <path>` first.")
+        return
+
+    context = 0
+    indices: list[int] = []
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--context" and i + 1 < len(rest):
+            try:
+                context = int(rest[i + 1])
+            except ValueError:
+                print(f"  bad --context: {rest[i + 1]!r}")
+                return
+            i += 2
+        else:
+            try:
+                indices.append(int(rest[i]))
+            except ValueError:
+                print(f"  expected sample index, got {rest[i]!r}. "
+                      "Run `list` first.")
+                return
+            i += 1
+
+    if len(indices) != 2:
+        print("  usage: diff <idx_a> <idx_b> [--context N]")
+        return
+
+    ia, ib = indices
+    if not (0 <= ia < len(samples) and 0 <= ib < len(samples)):
+        print(f"  index out of range (have {len(samples)} samples)")
+        return
+
+    report.print_diff(samples[ia], samples[ib], context=context)
 
 def _panel_run(samples: list[bytes],
                initial_files: list[str],
@@ -356,6 +392,7 @@ def _panel_run(samples: list[bytes],
                 print("  need at least 2 samples (try `load <path>`)")
                 continue
             report.print_grouped_analysis(samples)
+        
         elif cmd == "schema":
             if len(samples) < 3:
                 print("  need at least 3 samples for schema inference")
@@ -383,6 +420,8 @@ def _panel_run(samples: list[bytes],
                 schema_builder.infer_schema(proto, group_samples, chosen),
                 indent=2,
             ))
+        elif cmd == "diff":
+            _panel_diff(samples, rest)
         else:
             print(f"  unknown command: {cmd!r}. Type `help`.")
 
@@ -439,6 +478,16 @@ def cmd_schema(args: argparse.Namespace) -> None:
     chosen = candidates[0] if candidates else None
     print(json.dumps(schema_builder.infer_schema(proto, samples, chosen), indent=2))
 
+def cmd_diff(args: argparse.Namespace) -> None:
+    samples = _collect(args)
+    if len(samples) != 2:
+        sys.exit(
+            f"error: diff needs exactly 2 samples, got {len(samples)}\n"
+            "  Files:  protocol_assistant diff a.bin b.bin\n"
+            "  Hex:    protocol_assistant diff --hex 4142 4344\n"
+            "  Mixed:  protocol_assistant diff a.bin --hex 4344"
+        )
+    report.print_diff(samples[0], samples[1], context=args.context)
 # ==========================================================================
 # Parser
 # ==========================================================================
@@ -447,6 +496,7 @@ modes:
   (default)    opens an interactive command panel; type `help` inside
   analyze      one-shot structural report
   schema       one-shot JSON schema (needs 3+ samples of one protocol)
+  diff         byte-level comparison of two samples
 
 examples:
   protocol_assistant                                 # open panel, empty
@@ -454,9 +504,14 @@ examples:
   protocol_assistant --samples dns_samples/          # open panel with files
   protocol_assistant analyze capture.pcap            # one-shot from capture
   protocol_assistant analyze dns_samples/*.bin       # one-shot from files
+  protocol_assistant diff a.bin b.bin                # byte diff two files
+  protocol_assistant diff --hex 4142 4143            # byte diff two hex strings
+  protocol_assistant diff a.bin b.bin --context 4    # 4 bytes of context
 
 inside the panel:
   $> load capture.pcap
+  $> list
+  $> diff 0 1
   $> group
   $> analyze
   $> schema DNS
@@ -497,6 +552,17 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Emit a JSON schema (needs 3+ samples of one protocol).")
     _add_sample_args(sp, with_name=True)
     sp.set_defaults(func=cmd_schema)
+    sp = sub.add_parser(
+        "diff",
+        help="Show byte-level differences between two samples.",
+    )
+    _add_sample_args(sp, with_name=False)
+    sp.add_argument(
+        "--context", type=int, default=0, metavar="N",
+        help="bytes of matching context to show around each diff "
+             "(default 0: show only the differing bytes)",
+    )
+    sp.set_defaults(func=cmd_diff)
 
     return p
 
